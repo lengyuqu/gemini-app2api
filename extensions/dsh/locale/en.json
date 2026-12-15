@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Gemini App provider",
+    "description": "Adds Google Gemini App models (Neon, Carbon, Hydrogen, Flash Lite, Auto) to the model picker, streaming over Google's native HTTP/2 endpoint with your own Google AI subscription. Sign in with /gemini-login; check your tier and rolling windows with /gemini-quota."
+  }
+}

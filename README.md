@@ -35,7 +35,7 @@ Use your eligible Google Gemini accounts in **Antigravity**, **Pi**, **OpenClaw*
 
 ### Path A — Standalone Native Plugins & CLI (No Server Required)
 
-![gemini-app2api — Zero-Dependency Native Extensions for Pi, OpenClaw, OpenCode, MCP & CLI](docs/assets/extensions-overview.jpg)
+![gemini-app2api — Zero-Dependency Native Extensions for Pi, OpenClaw, OpenCode, DeepSeek Harness, MCP & CLI](docs/assets/extensions-overview.jpg)
 
 <a id="antigravity-plugin"></a><a id="pi-extension"></a><a id="openclaw-plugin"></a><a id="cli-package"></a>
 
@@ -45,10 +45,11 @@ Use your eligible Google Gemini accounts in **Antigravity**, **Pi**, **OpenClaw*
 | **Pi / GooeyPi** | `pi install npm:pi-gemini-app` | `/login gemini-app` · `/gemini-quota` | [npm](https://www.npmjs.com/package/pi-gemini-app) · [Pi Packages](https://pi.dev/packages/pi-gemini-app?name=pi-gemini-app) · [Guide](extensions/pi/README.md) |
 | **OpenClaw** | `openclaw plugins install openclaw-gemini-app` *(or `npm:openclaw-gemini-app`)* | `openclaw models auth login --provider gemini-app` · `/usage` | [npm](https://www.npmjs.com/package/openclaw-gemini-app) · [ClawHub](https://clawhub.ai/shawtim/plugins/openclaw-gemini-app) · [Guide](extensions/openclaw/README.md) |
 | **OpenCode** | V2: `opencode plugin add opencode-gemini-app` (V1: `"plugin": ["opencode-gemini-app"]` in `opencode.json`) | `/connect` (`gemini-app`) | [npm](https://www.npmjs.com/package/opencode-gemini-app) · [Guide](extensions/opencode/README.md) |
+| **DeepSeek Harness** | `dsh plugin --profile <name> add <repo>/extensions/dsh` *(or **Plugins → Add plugin**)* | `/gemini-login` · `/gemini-logout` · `/gemini-quota` | [Guide](extensions/dsh/README.md) |
 | **Standalone MCP (stdio)** | `npx -y mcp-gemini-app` | `npx -y mcp-gemini-app login` · `quota` · trilingual MCP App UI (`gemini_account`) · `gemini_generate_{image,music,video}` | [npm](https://www.npmjs.com/package/mcp-gemini-app) · [Guide](extensions/mcp/README.md) |
 | **Standalone CLI** | `npm i -g gemini-app-cli` *(or `npx -y gemini-app-cli ask "..."`)* | `gemini-app login` · `ask` · `search` · `image` · `--schema` · `--tools readonly` | [npm](https://www.npmjs.com/package/gemini-app-cli) · [Guide](extensions/cli/README.md) · [SKILL](extensions/cli/SKILL.md) |
 
-All 6 standalone extensions run over direct single-account Google OAuth HTTP/2 with zero external runtime dependencies (no gateway server required; `15s` PING keepalives, `HTTPS_PROXY` support, 256 tools, parallel multimodal image & PDF uploads, automatic Free-tier `gemini-auto` filtering). The **Antigravity plugin (`agy-gemini-app`)** adds an interactive trilingual (`EN`/`繁`/`简`) MCP App Settings & Quota panel with `hostContext.locale` auto-detection, profile-scoped Tool Routing toggles (Nano Banana images, Lyria 3.5 music, Veo MP4/GIF video & I2V, Google Search, YouTube summary), and a bundled `gemini-app-worker` subagent. The standalone CLI (`gemini-app-cli`) is built for one-shot pipelines, CI, and bash-enabled coding agents—adding validated JSON Schema outputs (`--schema`), native Nano Banana image generation/editing (`image`), Lyria 3.5 music (`music`), Veo MP4/GIF video & I2V (`video --format mp4|gif`), local file/image/PDF attachments (`-f`/`-i`/`--pdf`), and an opt-in read-only workspace loop (`--tools readonly` with `read`/`grep`/`find`/`ls`, zero writes, zero shell execution).
+All 7 standalone extensions run over direct single-account Google OAuth HTTP/2 with zero external runtime dependencies (no gateway server required; `15s` PING keepalives, `HTTPS_PROXY` support, 256 tools, parallel multimodal image & PDF uploads, automatic Free-tier `gemini-auto` filtering). The **Antigravity plugin (`agy-gemini-app`)** adds an interactive trilingual (`EN`/`繁`/`简`) MCP App Settings & Quota panel with `hostContext.locale` auto-detection, profile-scoped Tool Routing toggles (Nano Banana images, Lyria 3.5 music, Veo MP4/GIF video & I2V, Google Search, YouTube summary), and a bundled `gemini-app-worker` subagent. The standalone CLI (`gemini-app-cli`) is built for one-shot pipelines, CI, and bash-enabled coding agents—adding validated JSON Schema outputs (`--schema`), native Nano Banana image generation/editing (`image`), Lyria 3.5 music (`music`), Veo MP4/GIF video & I2V (`video --format mp4|gif`), local file/image/PDF attachments (`-f`/`-i`/`--pdf`), and an opt-in read-only workspace loop (`--tools readonly` with `read`/`grep`/`find`/`ls`, zero writes, zero shell execution).
 
 ### Path B — Self-Hosted Multi-Account OpenAI-Compatible & MCP Gateway
 
@@ -214,6 +215,7 @@ Empirical `GetUsageInfo` observations on Gemini AI Pro accounts (`neon_pro_polic
 | [Pi Extension (`extensions/pi/README.md`)](extensions/pi/README.md) | Standalone `pi-gemini-app` plugin for Pi Coding Agent & GooeyPi |
 | [OpenClaw Plugin (`extensions/openclaw/README.md`)](extensions/openclaw/README.md) | Standalone `openclaw-gemini-app` provider plugin for OpenClaw & ClawHub |
 | [OpenCode Plugin (`extensions/opencode/README.md`)](extensions/opencode/README.md) | Standalone `opencode-gemini-app` native provider plugin for OpenCode (Bun & Node) |
+| [DeepSeek Harness Plugin (`extensions/dsh/README.md`)](extensions/dsh/README.md) | `dsh-gemini-app` bundle: a native `gemini-app` provider route on the Harness `llm` seam (models, reasoning, tools, images, quota) |
 | [MCP Server (`extensions/mcp/README.md`)](extensions/mcp/README.md) | Standalone stdio MCP server (`ask_gemini`, `gemini_search`, `gemini_generate_image`, `gemini_quota`, `gemini_account` MCP App UI) |
 | [Standalone CLI (`extensions/cli/README.md`)](extensions/cli/README.md) | Non-interactive Unix CLI (`gemini-app-cli`) with `--schema`, `-f`/`-i`, `search`, `image`, and `--tools readonly` + bundled [SKILL.md](extensions/cli/SKILL.md) |
 | [API Support (`docs/API_SUPPORT.md`)](docs/API_SUPPORT.md) | Endpoints, tools, structured outputs, images, `native_search`, error codes |

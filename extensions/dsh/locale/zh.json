@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Gemini App 供应商",
+    "description": "把 Google Gemini App 模型（Neon、Carbon、Hydrogen、Flash Lite、Auto）接入模型选择器，使用你自己的 Google AI 订阅直连 Google 原生 HTTP/2 接口。用 /gemini-login 登录，用 /gemini-quota 查看订阅档位与滚动窗口用量。"
+  }
+}

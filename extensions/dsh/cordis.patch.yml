@@ -1,0 +1,5 @@
+# Register the Gemini App provider route. Sign-in is a command (`/gemini-login`),
+# so the row can be inserted without touching the profile's default model.
+- insert:
+    - id: gemini-app
+      name: dsh-gemini-app
