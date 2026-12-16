@@ -509,16 +509,26 @@ function fakeHost({ credentials, manager }) {
       return typeof dispose === 'function' ? dispose : () => {};
     },
   });
+  const tools = new Map();
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
-    get(name) { return name === 'credentials' ? credentials : undefined; },
+    credentials,
+    get(name) {
+      if (name === 'credentials') return credentials;
+      if (name === 'tools') return { register(tool) { tools.set(tool.name, tool); return () => {}; } };
+      return undefined;
+    },
     emit() {},
     effect(fn) {
       registered.effects.push(fn());
     },
     inject(deps, callback) {
-      const services = {};
+      const services = { effect(fn) { fn(); } };
       for (const dep of deps) {
+        if (dep === 'credentials') services.credentials = credentials;
+        if (dep === 'tools') {
+          services.tools = { register(tool) { tools.set(tool.name, tool); return () => {}; } };
+        }
         if (dep === 'commands') {
           services.commands = {
             register(definition) {
@@ -539,6 +549,7 @@ function fakeHost({ credentials, manager }) {
       callback(scope(services));
     },
   };
+  registered.tools = tools;
   ctx.llm = {
     registerAdapter(providers, adapter) {
       registered.adapters.push({ providers, adapter });
@@ -607,7 +618,10 @@ test('the plugin registers the route, the flow, and all three commands', async (
   assert.equal(host.registered.flows.length, 1);
   assert.equal(host.registered.flows[0].key, 'gemini-app/oauth');
   assert.deepEqual(host.registered.flows[0].methods.map((method) => method.id), ['oauth']);
-  assert.deepEqual([...host.registered.commands.keys()], ['gemini-login', 'gemini-logout', 'gemini-quota']);
+  assert.deepEqual(
+    [...host.registered.commands.keys()],
+    ['gemini-import', 'gemini-login', 'gemini-logout', 'gemini-quota'],
+  );
   assert.equal(host.registered.commands.get('gemini-login').input.attachments, undefined);
   assert.ok(host.registered.commands.get('gemini-login').input.hint.length > 0);
 });
@@ -707,4 +721,72 @@ test('quota and logout report the missing account instead of throwing', async ()
   const logout = await host.registered.commands.get('gemini-logout').handler({});
   assert.equal(logout.kind, 'success');
   assert.match(logout.text, /Removed the stored/);
+});
+
+test('the image tool registers with a Host-valid schema and validates arguments', async () => {
+  const { registerImageTool } = await import('../extensions/dsh/generate-image.js');
+  const tools = [];
+  const scope = { tools: { register(tool) { tools.push(tool); return () => {}; } } };
+  const ctx = { get: () => undefined };
+  registerImageTool(scope, ctx, { resolveAccessToken: async () => 't', workingDirectory: async () => '/tmp' });
+
+  assert.deepEqual(tools.map((tool) => tool.name), ['generate_image']);
+  const tool = tools[0];
+  assert.equal(typeof tool.output.render, 'function');
+  assert.ok(tool.timeoutMs >= 300_000, 'generation outlives the default tool timeout');
+
+  // The Host validates every schema against a small keyword subset; a stray
+  // author-only `required: true` inside a node is what breaks registration.
+  const allowed = new Set([
+    'type', 'oneOf', 'properties', 'required', 'additionalProperties',
+    'items', 'enum', 'const', 'description', 'title', 'default', 'examples',
+  ]);
+  const violations = (node, path) => {
+    if (node === null || typeof node !== 'object') return [];
+    const found = Object.keys(node).filter((key) => !allowed.has(key)).map((key) => `${path}.${key}`);
+    for (const [key, child] of Object.entries(node.properties ?? {})) {
+      found.push(...violations(child, `${path}.properties.${key}`));
+    }
+    if (node.items) found.push(...violations(node.items, `${path}.items`));
+    if (node.required !== undefined && !Array.isArray(node.required)) found.push(`${path}.required`);
+    return found;
+  };
+  assert.deepEqual(violations(tool.output.schema, 'output'), []);
+  assert.deepEqual(violations(tool.parameters, 'parameters'), []);
+
+  await assert.rejects(() => tool.execute({}, { signal: new AbortController().signal }), /prompt is required/);
+  await assert.rejects(
+    () => tool.execute({ prompt: 'x', model: 'not-a-model' }, { signal: new AbortController().signal }),
+    /model must be one of/,
+  );
+  await assert.rejects(
+    () => tool.execute({ prompt: 'x', aspect_ratio: '7:3' }, { signal: new AbortController().signal }),
+    /aspect_ratio must be one of/,
+  );
+});
+
+test('image output names a bare file inside the workspace, refusing traversal and overwrite', async () => {
+  const { generateImage } = await import('../extensions/dsh/generate-image.js');
+  const base = { resolveAccessToken: async () => 't', attachments: undefined, workingDirectory: async () => '/tmp/x' };
+  await assert.rejects(
+    () => generateImage({ prompt: 'p', output_name: '../escape' }, base),
+    /must be a bare file name/,
+  );
+  await assert.rejects(
+    () => generateImage({ prompt: 'p', output_name: '/etc/passwd' }, base),
+    /must be a bare file name/,
+  );
+  await assert.rejects(
+    () => generateImage({ prompt: '   ' }, base),
+    /prompt.*must be a non-empty string/,
+  );
+});
+
+test('image media type is identified from the file signature, not the name', async () => {
+  const { sniffMediaType } = await import('../extensions/dsh/generate-image.js');
+  assert.equal(sniffMediaType(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), 'image/png');
+  assert.equal(sniffMediaType(Buffer.from([0xff, 0xd8, 0xff, 0xe0])), 'image/jpeg');
+  assert.equal(sniffMediaType(Buffer.from('GIF89a', 'latin1')), 'image/gif');
+  assert.equal(sniffMediaType(Buffer.from('RIFF0000WEBP', 'latin1')), 'image/webp');
+  assert.equal(sniffMediaType(Buffer.from('not an image')), undefined);
 });

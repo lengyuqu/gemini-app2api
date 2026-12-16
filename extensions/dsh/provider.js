@@ -165,7 +165,7 @@ export function resolvedModel(id, tier) {
  * @returns the adapter.
  */
 export function createGeminiAppAdapter({ ctx, login }) {
-  const credentials = () => ctx.get('credentials');
+  const credentials = () => ctx.credentials ?? ctx.get('credentials');
   const attachments = () => ctx.get('attachments');
 
   /**

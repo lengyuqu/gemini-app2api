@@ -22,7 +22,9 @@
     "cordis.patch.yml",
     "locale",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "generate-image.js",
+    "define-tool.js"
   ],
   "dsh": {
     "bundle": {

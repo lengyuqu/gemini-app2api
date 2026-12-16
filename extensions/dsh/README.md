@@ -48,8 +48,22 @@ Optional environment overrides for your own OAuth desktop client:
 | Command | What it does |
 | --- | --- |
 | `/gemini-login` | Start a browser sign-in, or complete one with a pasted redirect URL |
+| `/gemini-import` | Store a grant you already hold (JSON with `access`, `refresh`, `expires`) through the credential seam |
 | `/gemini-logout` | Forget the stored account and withdraw the catalog |
 | `/gemini-quota` | Show the detected subscription tier and rolling usage windows |
+
+## Image generation
+
+The plugin registers a `generate_image` tool, so the model can produce an image
+on its own initiative and then look at what it made. It is the same Nano Banana
+pipeline the standalone gateway, MCP server, and CLI use.
+
+- **Models**: `nano-banana` (default), `nano-banana-3`, or a chat model id.
+- **Aspect ratios**: `1:1`, `16:9`, `9:16`, `4:3`, `3:4`, `3:2`, `2:3`, `4:5`, `5:4`, `21:9`.
+- **Editing**: pass up to four `reference_images` by path; the first is the main subject when the prompt describes an edit.
+- **Output**: the image is written under `gemini-images/` in the session's working directory (never overwriting an existing file) and returned to the model as a durable attachment, so it can see the result instead of guessing.
+
+Ask for an image in ordinary language — "draw a minimal app icon, soft blue circle, square" — and the model calls the tool itself. The tool takes up to five minutes, because image generation is slower than a text turn.
 
 ## Models
 

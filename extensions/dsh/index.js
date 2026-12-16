@@ -1,15 +1,16 @@
 /**
  * Gemini App as a native DeepSeek Harness provider route.
  *
- * The Host seam this plugin fills is the LLM adapter registry: `ctx.llm`
- * dispatches every model call to the adapter registered for its provider, and
- * that adapter owns the wire protocol, the model catalog, and the reasoning
- * vocabulary. Sign-in lives on the credential and authorization seams, and the
- * three commands make the account observable from a terminal.
+ * Two Host seams, one account. `ctx.llm` dispatches every model call to the
+ * adapter registered for its provider, and that adapter owns the wire protocol,
+ * the model catalog, and the reasoning vocabulary. `ctx.tools` gives the model
+ * `generate_image`, so it can produce an image on its own initiative and then
+ * look at the result. Sign-in lives on the credential and authorization seams,
+ * and the commands make the account observable from a terminal.
  *
  * @module dsh-gemini-app
  */
-import { GeminiLoginManager } from './auth.js';
+import { GeminiLoginManager, grantIsFresh } from './auth.js';
 import { CODES, GeminiAppError } from './errors.js';
 import {
   PROVIDER_ID,
@@ -22,17 +23,20 @@ import {
   writeGrant,
 } from './provider.js';
 import { SUBSCRIPTION_LABELS, readQuotaReport } from './quota.js';
+import { IMAGE_TOOL_NAME, registerImageTool } from './generate-image.js';
 import { MODEL_SPECS } from '../../src/openai-contract.mjs';
 
 /** This plugin's registered name, which is also its credential record scope. */
 export const name = 'gemini-app';
 
 /**
- * Services the plugin cannot work without. `commands` and `authorization` are
- * optional because a headless composition may mount neither; they are awaited
- * with `ctx.inject` so a service that mounts later still reaches this plugin.
+ * Services the plugin cannot work without. `credentials` is required rather
+ * than optional: without it the route cannot read the grant a sign-in stored,
+ * and `ctx.get()` on a service this fiber never declared returns nothing.
+ * `commands` and `authorization` stay optional because a headless composition
+ * may mount neither; `ctx.inject` waits for them instead.
  */
-export const inject = ['llm'];
+export const inject = ['llm', 'credentials'];
 
 const LOGIN_COMMAND = 'gemini-login';
 const LOGOUT_COMMAND = 'gemini-logout';
@@ -85,10 +89,48 @@ export function apply(ctx) {
  * @param dependencies - the sign-in manager to drive.
  */
 export function mount(ctx, { login }) {
-  const credentials = () => ctx.get('credentials');
+  // `ctx.credentials` is the declared injection; `ctx.get()` answers only for
+  // services this fiber declared, so reading through the declared property is
+  // what makes the grant reachable from the adapter and the tool alike.
+  const credentials = () => ctx.credentials ?? ctx.get('credentials');
 
   const adapter = createGeminiAppAdapter({ ctx, login });
   ctx.effect(() => ctx.llm.registerAdapter([PROVIDER_ID], adapter), 'gemini-app: provider route');
+
+  // `generate_image` is the model-facing half of this plugin: it lets the agent
+  // make an image on its own initiative and see what it produced. The tool is
+  // registered only while both services it needs are mounted, so a headless
+  // composition without an attachment store simply offers no image tool.
+  ctx.inject(['tools', 'credentials'], (scope) => {
+    scope.effect(() => registerImageTool(scope, ctx, {
+      // Read the grant through the scope that declared `credentials`, not the
+      // outer context: only a declared service is reachable by property.
+      resolveAccessToken: async ({ signal }) => {
+        const service = scope.credentials ?? ctx.credentials;
+        const grant = await readGrant(service);
+        if (grant === undefined) {
+          throw new GeminiAppError(
+            'No Google Gemini account is connected. Run /gemini-login to sign in.',
+            CODES.MISSING_CREDENTIAL,
+          );
+        }
+        if (grantIsFresh(grant)) return grant.access;
+        const refreshed = await login.refresh(grant, signal);
+        await writeGrant(scope.credentials ?? ctx.get('credentials'), refreshed);
+        return refreshed.access;
+      },
+      workingDirectory: async (agent) => {
+        const service = ctx.get('workingDirectory');
+        if (service === undefined) return process.cwd();
+        if (agent === undefined) return service.defaultDirectory;
+        try {
+          return await service.ensure(agent);
+        } catch {
+          return service.defaultDirectory;
+        }
+      },
+    }), 'gemini-app: generate_image');
+  });
 
   // The authorization flow is what a configuration surface lists. It drives the
   // same attempt the commands drive, so a surface and a terminal cannot start
@@ -110,7 +152,42 @@ export function mount(ctx, { login }) {
     scope.effect(() => dispose, 'gemini-app: authorization flow');
   });
 
-  ctx.inject(['commands'], (scope) => {
+  ctx.inject(['commands', 'credentials'], (scope) => {
+    // Import a grant through the credential seam's own write path. A record
+    // written into the document by hand does not reach the running store, so
+    // this is the only supported way to restore a sign-in without a browser.
+    scope.effect(() => scope.commands.register({
+      name: 'gemini-import',
+      description: 'Import a Google Gemini grant from JSON (access, refresh, expires, tier)',
+      input: { hint: 'Paste the grant JSON' },
+      handler: async ({ rawInput }) => {
+        try {
+          const parsed = JSON.parse(typeof rawInput === 'string' ? rawInput : '');
+          if (typeof parsed?.refresh !== 'string' || typeof parsed?.access !== 'string') {
+            return { kind: 'error', text: 'The grant needs string `refresh` and `access` fields.' };
+          }
+          const grant = {
+            type: 'oauth',
+            refresh: parsed.refresh,
+            access: parsed.access,
+            expires: Number.isFinite(parsed.expires) ? parsed.expires : Date.now() + 3_000_000,
+            ...(typeof parsed.subscriptionTier === 'string'
+              ? { subscriptionTier: parsed.subscriptionTier, subscriptionRpc: 'GetUserStatus' }
+              : {}),
+          };
+          await writeGrant(scope.credentials ?? ctx.credentials, grant);
+          ctx.emit('llm/models-updated', PROVIDER_ID);
+          return {
+            kind: 'success',
+            text: `Imported the Gemini grant. Tier: ${grant.subscriptionTier ?? 'unknown'}. Models: ${availableModels(grant).join(', ')}.`,
+          };
+        } catch (error) {
+          return { kind: 'error', text: describe(error) };
+        }
+      },
+    }), 'gemini-app: /gemini-import');
+
+    ctx.inject(['commands'], (scope) => {
     scope.effect(() => scope.commands.register({
       name: LOGIN_COMMAND,
       description: 'Sign in to Google Gemini App (opens a browser, or paste the redirect URL)',
@@ -193,6 +270,7 @@ export function mount(ctx, { login }) {
         }
       },
     }), 'gemini-app: /gemini-quota');
+    });
   });
 }
 
