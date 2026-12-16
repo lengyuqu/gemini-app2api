@@ -21,7 +21,7 @@ import {
   readGrant,
   writeGrant,
 } from './provider.js';
-import { readQuotaReport } from './quota.js';
+import { SUBSCRIPTION_LABELS, readQuotaReport } from './quota.js';
 import { MODEL_SPECS } from '../../src/openai-contract.mjs';
 
 /** This plugin's registered name, which is also its credential record scope. */
@@ -73,7 +73,18 @@ function availableModels(grant) {
  * @param ctx - the plugin context.
  */
 export function apply(ctx) {
-  const login = new GeminiLoginManager();
+  mount(ctx, { login: new GeminiLoginManager() });
+}
+
+/**
+ * The plugin body, with its sign-in manager supplied.
+ *
+ * `apply` is this function bound to a real manager; tests bind a stub so an
+ * assertion about command behavior never opens a loopback listener.
+ * @param ctx - the plugin context.
+ * @param dependencies - the sign-in manager to drive.
+ */
+export function mount(ctx, { login }) {
   const credentials = () => ctx.get('credentials');
 
   const adapter = createGeminiAppAdapter({ ctx, login });
@@ -108,13 +119,7 @@ export function apply(ctx) {
         const pasted = typeof rawInput === 'string' ? rawInput.trim() : '';
         try {
           if (pasted.length > 0) {
-            const grant = await login.complete(pasted);
-            await persistGrant(ctx, grant);
-            const tier = typeof grant.subscriptionTier === 'string' ? grant.subscriptionTier : 'unknown';
-            return {
-              kind: 'success',
-              text: `Signed in to Google Gemini App. Subscription tier: ${tier}. Available models: ${availableModels(grant).join(', ')}.`,
-            };
+            return signedIn(await login.complete(pasted));
           }
           if (login.inFlight) {
             return {
@@ -123,6 +128,13 @@ export function apply(ctx) {
             };
           }
           const started = await login.start({ signal });
+          // A sign-in the browser completes still has to be stored, and nothing
+          // else is watching this attempt: the command already returned the URL.
+          // Settling it in the background keeps one attempt as the only writer.
+          started.done.then(
+            (grant) => { persistGrant(ctx, grant).catch((error) => ctx.logger.warn(error)); },
+            () => {},
+          );
           return {
             kind: 'success',
             text: `Open this URL to sign in:\n${started.url}\n\nIf the browser cannot reach this machine, run \`/${LOGIN_COMMAND} <redirect URL>\` with the URL the browser landed on.`,
@@ -132,6 +144,23 @@ export function apply(ctx) {
         }
       },
     }), 'gemini-app: /gemini-login');
+
+    /**
+     * Store one completed grant and report what the account can select.
+     * @param grant - the grant a sign-in attempt produced.
+     * @returns the command result.
+     */
+    async function signedIn(grant) {
+      await persistGrant(ctx, grant);
+      const tier = typeof grant.subscriptionTier === 'string' && grant.subscriptionTier.length > 0
+        ? grant.subscriptionTier
+        : 'unknown';
+      const label = SUBSCRIPTION_LABELS[tier] ?? (tier === 'unknown' ? 'unknown' : tier);
+      return {
+        kind: 'success',
+        text: `Signed in to Google Gemini App. Subscription tier: ${label}. Available models: ${availableModels(grant).join(', ')}.`,
+      };
+    }
 
     scope.effect(() => scope.commands.register({
       name: LOGOUT_COMMAND,

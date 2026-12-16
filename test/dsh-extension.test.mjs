@@ -494,3 +494,217 @@ test('a stored free-tier grant narrows the catalog and hides paid models', async
     return true;
   });
 });
+
+/**
+ * Drive `apply` against a minimal fake Host context.
+ * @param options - credentials service and a sign-in manager stub.
+ * @returns the registry of what the plugin registered.
+ */
+function fakeHost({ credentials, manager }) {
+  const registered = { commands: new Map(), flows: [], adapters: [], effects: [] };
+  const scope = (services) => ({
+    ...services,
+    effect(fn) {
+      const dispose = fn();
+      return typeof dispose === 'function' ? dispose : () => {};
+    },
+  });
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    get(name) { return name === 'credentials' ? credentials : undefined; },
+    emit() {},
+    effect(fn) {
+      registered.effects.push(fn());
+    },
+    inject(deps, callback) {
+      const services = {};
+      for (const dep of deps) {
+        if (dep === 'commands') {
+          services.commands = {
+            register(definition) {
+              registered.commands.set(definition.name, definition);
+              return () => {};
+            },
+          };
+        }
+        if (dep === 'authorization') {
+          services.authorization = {
+            registerFlow(flow) {
+              registered.flows.push(flow);
+              return () => {};
+            },
+          };
+        }
+      }
+      callback(scope(services));
+    },
+  };
+  ctx.llm = {
+    registerAdapter(providers, adapter) {
+      registered.adapters.push({ providers, adapter });
+      return () => {};
+    },
+  };
+  return { ctx, registered, manager };
+}
+
+/**
+ * A sign-in manager that never opens a socket.
+ * @param options - the attempt URL, a grant to settle with, or a refusal.
+ * @returns the manager stub plus its settler.
+ */
+function stubManager({ url = 'https://accounts.google.com/o/oauth2/auth?client_id=fixture', grant, refuse } = {}) {
+  let settle;
+  let reject;
+  const done = new Promise((resolve, rejectAttempt) => {
+    settle = resolve;
+    reject = rejectAttempt;
+  });
+  done.catch(() => {});
+  const manager = {
+    inFlight: false,
+    started: 0,
+    completed: [],
+    cancelled: false,
+    async start() {
+      manager.started += 1;
+      manager.inFlight = true;
+      return { url, done };
+    },
+    async complete(rawUrl) {
+      manager.completed.push(rawUrl);
+      if (refuse !== undefined) throw refuse;
+      settle(grant);
+      manager.inFlight = false;
+      return done;
+    },
+    async refresh() { throw new Error('unexpected refresh'); },
+    cancel() { manager.cancelled = true; manager.inFlight = false; },
+  };
+  return manager;
+}
+
+/** A credential service over an in-memory record map. */
+function memoryCredentials(seed = new Map()) {
+  return {
+    store: seed,
+    async readRecord(key) { return seed.get(key); },
+    async modifyRecord(key, mutate) {
+      const next = await mutate(seed.get(key));
+      if (next !== undefined) seed.set(key, next);
+      return next;
+    },
+    async deleteRecord(key) { seed.delete(key); },
+  };
+}
+
+test('the plugin registers the route, the flow, and all three commands', async () => {
+  const { mount } = await import('../extensions/dsh/index.js');
+  const host = fakeHost({ credentials: memoryCredentials(), manager: stubManager() });
+  mount(host.ctx, { login: host.manager });
+
+  assert.deepEqual(host.registered.adapters.map((entry) => entry.providers), [['gemini-app']]);
+  assert.equal(host.registered.flows.length, 1);
+  assert.equal(host.registered.flows[0].key, 'gemini-app/oauth');
+  assert.deepEqual(host.registered.flows[0].methods.map((method) => method.id), ['oauth']);
+  assert.deepEqual([...host.registered.commands.keys()], ['gemini-login', 'gemini-logout', 'gemini-quota']);
+  assert.equal(host.registered.commands.get('gemini-login').input.attachments, undefined);
+  assert.ok(host.registered.commands.get('gemini-login').input.hint.length > 0);
+});
+
+test('a browser sign-in the command already returned still stores its grant', async () => {
+  const { mount } = await import('../extensions/dsh/index.js');
+  const credentials = memoryCredentials();
+  const grant = {
+    type: 'oauth', refresh: 'r', access: 'a', expires: Date.now() + 3_600_000,
+    subscriptionTier: 'pro', subscriptionRpc: 'GetUserStatus',
+  };
+  const manager = stubManager({ grant });
+  const host = fakeHost({ credentials, manager });
+  mount(host.ctx, { login: manager });
+
+  const result = await host.registered.commands.get('gemini-login')
+    .handler({ rawInput: '', signal: new AbortController().signal });
+  assert.equal(result.kind, 'success');
+  assert.match(result.text, /Open this URL/);
+  assert.match(result.text, /accounts\.google\.com/);
+  // Nothing is stored merely by starting the attempt.
+  assert.equal(credentials.store.size, 0);
+
+  // The browser completes it; the command is no longer running, so the plugin
+  // must still be the one that stores the grant.
+  manager.inFlight = false;
+  await new Promise((resolve) => { setImmediate(resolve); });
+  await manager.complete('http://localhost:1/?code=abc').catch(() => {});
+  await new Promise((resolve) => { setImmediate(resolve); });
+
+  const stored = credentials.store.get('gemini-app/oauth');
+  assert.ok(stored, 'grant is stored after the browser completes');
+  assert.equal(stored.kind, 'grant');
+  assert.equal(stored.payload.access, 'a');
+});
+
+test('pasting the redirect URL stores the grant and reports the tier', async () => {
+  const { mount } = await import('../extensions/dsh/index.js');
+  const credentials = memoryCredentials();
+  const grant = {
+    type: 'oauth', refresh: 'r', access: 'a', expires: Date.now() + 3_600_000,
+    subscriptionTier: 'plus', subscriptionRpc: 'GetUserStatus',
+  };
+  const manager = stubManager({ grant });
+  const host = fakeHost({ credentials, manager });
+  mount(host.ctx, { login: manager });
+
+  const result = await host.registered.commands.get('gemini-login')
+    .handler({ rawInput: 'http://localhost:1/?code=abc', signal: new AbortController().signal });
+  assert.equal(result.kind, 'success');
+  assert.match(result.text, /AI Plus/);
+  assert.match(result.text, /gemini-hydrogen/);
+  assert.doesNotMatch(result.text, /gemini-neon/);
+  assert.equal(credentials.store.get('gemini-app/oauth').payload.subscriptionTier, 'plus');
+  assert.deepEqual(manager.completed, ['http://localhost:1/?code=abc']);
+});
+
+test('a refused pasted URL reports the failure instead of storing anything', async () => {
+  const { mount } = await import('../extensions/dsh/index.js');
+  const credentials = memoryCredentials();
+  const manager = stubManager({ refuse: new Error('No Gemini sign-in is in progress. Run /gemini-login to start one.') });
+  const host = fakeHost({ credentials, manager });
+  mount(host.ctx, { login: manager });
+
+  const result = await host.registered.commands.get('gemini-login')
+    .handler({ rawInput: 'http://localhost:1/?code=abc', signal: new AbortController().signal });
+  assert.equal(result.kind, 'error');
+  assert.match(result.text, /No Gemini sign-in is in progress/);
+  assert.equal(credentials.store.size, 0);
+});
+
+test('logout clears the grant and cancels any running attempt', async () => {
+  const { mount } = await import('../extensions/dsh/index.js');
+  const credentials = memoryCredentials(new Map([['gemini-app/oauth', {
+    kind: 'grant', payload: { type: 'oauth', refresh: 'r', access: 'a', expires: Date.now() + 3_600_000 },
+  }]]));
+  const manager = stubManager();
+  const host = fakeHost({ credentials, manager });
+  mount(host.ctx, { login: manager });
+
+  const result = await host.registered.commands.get('gemini-logout').handler({});
+  assert.equal(result.kind, 'success');
+  assert.equal(credentials.store.size, 0);
+  assert.equal(manager.cancelled, true);
+});
+
+test('quota and logout report the missing account instead of throwing', async () => {
+  const { mount } = await import('../extensions/dsh/index.js');
+  const host = fakeHost({ credentials: memoryCredentials(), manager: stubManager() });
+  mount(host.ctx, { login: host.manager });
+
+  const quota = await host.registered.commands.get('gemini-quota').handler({});
+  assert.equal(quota.kind, 'error');
+  assert.match(quota.text, /No Google Gemini account is connected/);
+  assert.match(quota.text, /gemini-login/);
+
+  const logout = await host.registered.commands.get('gemini-logout').handler({});
+  assert.equal(logout.kind, 'success');
+  assert.match(logout.text, /Removed the stored/);
+});
